@@ -13,7 +13,7 @@ find_package(cv_bridge REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(image_geometry REQUIRED)
 find_package(image_transport REQUIRED)
-find_package(OpenCV REQUIRED COMPONENTS core dnn imgproc)
+find_package(OpenCV REQUIRED COMPONENTS core dnn imgcodecs imgproc)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -23,6 +23,7 @@ find_package(vision_msgs REQUIRED)
 find_package(TENSORRT QUIET)  # optional
 
 add_library(${PROJECT_NAME} SHARED
+  src/mask_filter.cpp
   src/person_detection.cpp
   src/trt_runner.cpp
 )
@@ -99,6 +100,14 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
     ${std_msgs_TARGETS}
     ${vision_msgs_TARGETS}
+    ${OpenCV_LIBRARIES}
+  )
+
+  # The validity mask handling does not need a model, so it can be tested without loading one.
+  ament_add_gtest(test_mask_filter test/test_mask_filter.cpp TIMEOUT 120)
+  target_include_directories(test_mask_filter PRIVATE include ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(test_mask_filter
+    ${PROJECT_NAME}
     ${OpenCV_LIBRARIES}
   )
 endif()

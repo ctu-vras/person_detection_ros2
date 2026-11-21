@@ -48,8 +48,8 @@ ros2 launch person_detection person_detection.launch.xml image:=/your/camera/ima
 ```
 
 The image topic is passed by the `image` argument (`/odin1/image` by default) and subscribed with the given
-`image_transport` (`compressed` by default). The launch file also exposes `estimate_3d` and `model_path`, and
-arguments for remapping the individual outputs (`detections`, `detections_3d`, `debug_image`, `debug_point`,
+`image_transport` (`compressed` by default). The launch file also exposes `estimate_3d`, `model_path` and `mask_path`,
+and arguments for remapping the individual outputs (`detections`, `detections_3d`, `debug_image`, `debug_point`,
 `label_info`). The node can also be started directly with `ros2 run person_detection person_detector`, which
 leaves all the names private to the node, or loaded into a component container as
 `person_detection::PersonDetection`.
@@ -77,9 +77,30 @@ leaves all the names private to the node, or loaded into a component container a
 | `person_height` | `1.8` | assumed real height of a person, in metres |
 | `estimate_3d` | `False` (launch: `true`) | also compute and publish 3D positions |
 | `image_transport` | `compressed` | transport used for the subscribed image and the debug image |
+| `mask_path` | `""` (disabled) | JPEG or PNG with the parts of the image the detector may report in |
+| `mask_min_valid_fraction` | `0.5` | how much of the detection box has to lie on a valid pixel of the mask |
 
 The launch file starts the node with `config/person_detection.yaml`, which keeps these tuning values in one
 place.
+
+## Validity mask
+
+Parts of the camera view where no person can be (the robot body itself, a blind spot behind a mast, ...) can be
+excluded by `mask_path`, which accepts a JPEG or PNG image of the camera view. The image is binarised (pixels above
+127 are valid, the rest is not), so it does not matter whether it is grayscale, color or softly feathered, and it does
+not have to have the resolution of the incoming images - it is rescaled to match them. A bare file name is looked up
+in `share/person_detection/masks` an absolute path is used as given, e.g.
+
+```
+ros2 launch person_detection person_detection.launch.xml \
+  mask_path:=/path/to/masks/helhest-jr-jetson-camera.png
+```
+
+A detection is rejected when the fraction of its box area lying on valid pixels is lower than
+`mask_min_valid_fraction`, so with the default `0.5` a detection is dropped only when the majority of its area is in
+the masked-out part of the image. Use `1.0` to drop every box that touches a masked-out pixel even slightly. The part
+of a box that sticks out of the image is not counted against it, and a box that is completely outside of the image is
+kept (the mask has no opinion on it).
 
 ## 3D position estimation
 
@@ -113,4 +134,6 @@ colcon test --packages-select person_detection && colcon test-result --verbose
 
 The test sends a random image to the detector and checks it publishes something back. It runs once for every
 `yolox_*.onnx`/`yolox_*.engine` model found in `models/` (the TensorRT ones only when the package was built with
-TensorRT support) and is skipped when no model is installed.
+TensorRT support) and is skipped when no model is installed. For the same models it also checks the validity mask: that
+a fully white mask changes nothing and that a mask with the found detections blacked out rejects all of them. The mask
+binarisation and the box scoring are covered by `test_mask_filter`, which needs no model.

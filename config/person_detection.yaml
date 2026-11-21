@@ -6,3 +6,5 @@
     score_threshold: 0.4    # objectness * person class score
     nms_threshold: 0.45
     person_height: 1.8      # person height in meters used to estimate 3D pose
+    mask_path: ""           # optional JPEG/PNG mask of the image, empty to accept detections anywhere in it
+    mask_min_valid_fraction: 0.5  # fraction of the detection box that has to lie on a valid pixel of the mask

@@ -24,6 +24,7 @@
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <image_geometry/pinhole_camera_model.hpp>
+#include <person_detection/mask_filter.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -74,9 +75,11 @@ private:
   NetworkOutput runNetwork(const cv::Mat& blob);
 
   //! \brief Decode the raw grid outputs, filter them by the thresholds and publish the surviving boxes.
+  //! \param[in] mask The validity mask in the resolution of the processed image, or an empty one.
   //! \return The published boxes together with their scores (the two vectors have the same length).
   std::pair<vision_msgs::msg::BoundingBox2DArray, std::vector<float>> postProcess(
-      const NetworkOutput& output, double ratio, const std_msgs::msg::Header& header) const;
+      const NetworkOutput& output, double ratio, const std_msgs::msg::Header& header,
+      const MaskFilter& mask) const;
 
   //! \brief Back-project the center of a box to a 3D position of a person of person_height metres.
   geometry_msgs::msg::Point bboxTo3DPoint(
@@ -106,6 +109,15 @@ private:
   double person_height_;
   //! \brief Also compute and publish 3D positions.
   bool estimate_3d_;
+  //! \brief Path of the image with the validity mask, empty if no mask is used.
+  std::string mask_path_;
+  //! \brief Smallest fraction of a detection box that has to lie on valid pixels for it to be accepted.
+  double mask_min_valid_fraction_;
+
+  //! \brief The loaded validity mask, in the resolution it was loaded in.
+  MaskFilter mask_;
+  //! \brief \ref mask_ rescaled to the resolution of the images that are currently being processed.
+  MaskFilter scaled_mask_;
 
   //! \brief OpenCV DNN network, only used when the model is an ONNX file.
   cv::dnn::Net network_;

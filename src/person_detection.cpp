@@ -16,9 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <ament_index_cpp/get_package_share_path.hpp>
+#include <person_detection/mask_filter.hpp>
 #include <person_detection/person_detection.hpp>
 #include <rclcpp/qos.hpp>
 #include <vision_msgs/msg/object_hypothesis_with_pose.hpp>
@@ -44,6 +46,10 @@ namespace {
 
 //! \brief Strides of the YOLOX output grids, in pixels.
 constexpr int STRIDES[] = {8, 16, 32};
+
+//! \brief Default fraction of the detection box area that has to lie on valid pixels of the validity mask, i.e.
+//! a detection is rejected when the majority of its area is in the masked-out part of the image.
+constexpr double DEFAULT_MASK_MIN_VALID_FRACTION = 0.5;
 
 //! \brief Convert a duration to milliseconds for logging.
 double milliseconds(const std::chrono::steady_clock::duration& duration) {
@@ -91,6 +97,25 @@ PersonDetection::PersonDetection(const rclcpp::NodeOptions& options)
     network_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
     network_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
     backend = "OpenCV DNN (CPU)";
+  }
+
+  mask_path_ = declare_parameter<std::string>("mask_path", "");
+  mask_min_valid_fraction_ = declare_parameter<double>("mask_min_valid_fraction", DEFAULT_MASK_MIN_VALID_FRACTION);
+  if (mask_min_valid_fraction_ < 0.0 || mask_min_valid_fraction_ > 1.0) {
+    throw std::invalid_argument(
+      "Parameter mask_min_valid_fraction has to be from the interval [0, 1], but it is " +
+      std::to_string(mask_min_valid_fraction_));
+  }
+  if (!mask_path_.empty()) {
+    const cv::Mat loadedMask = cv::imread(mask_path_, cv::IMREAD_GRAYSCALE);
+    if (loadedMask.empty()) {
+      throw std::invalid_argument("Validity mask file " + mask_path_ + " does not exist or is not an image");
+    }
+    mask_ = MaskFilter(loadedMask);
+    RCLCPP_INFO(
+      get_logger(), "Rejecting detections with less than %.0f%% of their box on a valid pixel of mask %s (%i x %i"
+      " pixels, %.1f%% of the area valid)", 100.0 * mask_min_valid_fraction_, mask_path_.c_str(),
+      mask_.size().width, mask_.size().height, 100.0 * mask_.validArea());
   }
 
   // Grid cell coordinates and strides of the output layers, in the same order the network returns them.
@@ -190,7 +215,8 @@ PersonDetection::NetworkOutput PersonDetection::runNetwork(const cv::Mat& blob) 
 }
 
 std::pair<BoundingBox2DArray, std::vector<float>>
-PersonDetection::postProcess(const NetworkOutput& output, double ratio, const std_msgs::msg::Header& header) const {
+PersonDetection::postProcess(
+    const NetworkOutput& output, double ratio, const std_msgs::msg::Header& header, const MaskFilter& mask) const {
   BoundingBox2DArray detections;
   detections.header = header;
   std::vector<float> scores;
@@ -237,7 +263,14 @@ PersonDetection::postProcess(const NetworkOutput& output, double ratio, const st
     cv::dnn::NMSBoxes(boxes, filteredScores, score_threshold_, nms_threshold_, keep);
   }
 
+  // A detection whose major area lies in a masked-out part of the image is not a person in the scene.
+  size_t numMaskedOut = 0;
+
   for (const int i : keep) {
+    if (!mask.accepts(boxes[i], mask_min_valid_fraction_)) {
+      ++numMaskedOut;
+      continue;
+    }
     BoundingBox2D box;
     box.size_x = sizes[i].width;
     box.size_y = sizes[i].height;
@@ -245,6 +278,11 @@ PersonDetection::postProcess(const NetworkOutput& output, double ratio, const st
     box.center.position.y = centers[i].y;
     detections.boxes.push_back(box);
     scores.push_back(filteredScores[i]);
+  }
+
+  if (numMaskedOut > 0) {
+    RCLCPP_DEBUG_STREAM(
+      get_logger(), "Rejected " << numMaskedOut << " detections that were mostly in a masked-out part of the image");
   }
 
   detections_pub_->publish(detections);
@@ -266,7 +304,12 @@ std::pair<BoundingBox2DArray, std::vector<float>> PersonDetection::processImage(
   const auto output = runNetwork(blob);
   const auto t2 = std::chrono::steady_clock::now();
 
-  auto detectionsAndScores = postProcess(output, ratio, msg->header);
+  // The mask is drawn for a specific camera resolution, so keep it rescaled to the images we are getting.
+  if (!mask_.empty() && scaled_mask_.size() != image.size()) {
+    scaled_mask_ = mask_.resized(image.size());
+  }
+
+  auto detectionsAndScores = postProcess(output, ratio, msg->header, scaled_mask_);
   const auto t3 = std::chrono::steady_clock::now();
   const auto& detections = detectionsAndScores.first;
 
