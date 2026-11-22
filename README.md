@@ -7,10 +7,13 @@ SPDX-FileCopyrightText: Czech Technical University in Prague
 
 ![ROS 2 compatible](https://img.shields.io/badge/ROS-2-blue)
 
-ROS 2 package with a single node that looks for people in a camera stream. It runs a YOLOX
+ROS 2 package with a node that looks for people in a camera stream. It runs a YOLOX
 network (COCO class `person`) on `sensor_msgs/Image` and publishes `vision_msgs/BoundingBox2DArray`; with 3D
 estimation switched on it also turns every detection into a `vision_msgs/Detection2DArray` with a 3D position in
 the camera frame, which is what e.g. the `g4s_mission` keep-out zone monitor consumes.
+
+The package also contains a helper node that recomputes the pixel coordinates of detections found on a downscaled
+image, see [Detections from a downscaled image](#detections-from-a-downscaled-image).
 
 ## Overview
 
@@ -38,7 +41,7 @@ rosdep install -ri --from-paths src
 colcon build --packages-select person_detection
 ```
 
-The package is a plain `ament_cmake` package with a composable node (`rclcpp_components`) and it can be built
+The package is a plain `ament_cmake` package with composable nodes (`rclcpp_components`) and it can be built
 without TensorRT - in that case only the ONNX models can be run.
 
 ## Running
@@ -52,7 +55,8 @@ The image topic is passed by the `image` argument (`/odin1/image` by default) an
 and arguments for remapping the individual outputs (`detections`, `detections_3d`, `debug_image`, `debug_point`,
 `label_info`). The node can also be started directly with `ros2 run person_detection person_detector`, which
 leaves all the names private to the node, or loaded into a component container as
-`person_detection::PersonDetection`.
+`person_detection::PersonDetection`. `launch/detection_rescaler.launch.xml` then starts the coordinate rescaling
+helper node described in [Detections from a downscaled image](#detections-from-a-downscaled-image).
 
 ## Interface
 
@@ -102,6 +106,54 @@ the masked-out part of the image. Use `1.0` to drop every box that touches a mas
 of a box that sticks out of the image is not counted against it, and a box that is completely outside of the image is
 kept (the mask has no opinion on it).
 
+## Detections from a downscaled image
+
+Running the network on a smaller picture is much cheaper, so the images are often downscaled before they reach the
+detector (e.g. by `image_proc::Resize`). The reported boxes are then in the resolution of that smaller image, and
+`person_detection::DetectionRescaler` (executable `detection_rescaler`, started by
+`launch/detection_rescaler.launch.xml`) turns them back into coordinates of the full-scale camera image:
+
+```
+# the detector runs on images with half the resolution of the camera
+ros2 run image_proc resize --ros-args -r image/image_raw:=/odin1/image \
+  -r image/camera_info:=/odin1/camera_info -p scale_width:=0.5 -p scale_height:=0.5
+# and reports the boxes in that smaller resolution
+ros2 launch person_detection person_detection.launch.xml image:=/resize/image_raw \
+  detections:=/small_detections detections_3d:=/small_detections_3d
+# which is the resolution the rescaler expects, too
+ros2 launch person_detection detection_rescaler.launch.xml image:=/odin1/image \
+  detections:=/small_detections detections_3d:=/small_detections_3d scale_width:=0.5 scale_height:=0.5
+```
+
+| Topic | Type | Direction | Notes |
+| --- | --- | --- | --- |
+| `image` | `sensor_msgs/Image` | subscribes | the full-scale image, only to learn its resolution, via `image_transport` |
+| `detections` | `vision_msgs/BoundingBox2DArray` | subscribes | the boxes in the resolution of the downscaled images |
+| `detections_3d` | `vision_msgs/Detection2DArray` | subscribes | the same detections, with the 3D poses |
+| `~/scaled_detections` | `vision_msgs/BoundingBox2DArray` | publishes | the same boxes in the full-scale resolution |
+| `~/scaled_detections_3d` | `vision_msgs/Detection2DArray` | publishes | the same detections, boxes rescaled, poses untouched |
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `use_scale` | `true` | the resized image is given by the factors below, not by a fixed size |
+| `scale_width` | `1.0` | the factor the full-scale image width is multiplied by when it is downscaled |
+| `scale_height` | `1.0` | the factor the full-scale image height is multiplied by when it is downscaled |
+| `width` | `-1` | the width of the downscaled image, used when `use_scale` is false |
+| `height` | `-1` | the height of the downscaled image, used when `use_scale` is false |
+| `image_transport` | `compressed` | transport used for the subscribed full-scale image |
+
+These are the parameters of the `image_proc::Resize` node, so one parameter file can be given to both nodes and the
+scaling cannot get out of sync. A dimension left at `-1` is not resized, so the coordinates in it are only multiplied
+by 1.
+
+The rescaler subscribes to the full-scale images to learn the resolution the detections should end up in (needed when
+`use_scale` is false), and it follows a resolution change while running. Until the first image is received, the
+detections it would have to drop are only warned about.
+
+Only the pixel coordinates are recomputed - the box center and its size. The 3D positions in `detections_3d` are
+published unchanged: the detector estimated them from a `CameraInfo` that `image_proc::Resize` scales the same way it
+scales the images, so they are already valid for the full-scale camera.
+
 ## 3D position estimation
 
 With `estimate_3d:=true` the node uses `image_geometry/PinholeCameraModel` to back-project the center of each box
@@ -137,3 +189,6 @@ The test sends a random image to the detector and checks it publishes something 
 TensorRT support) and is skipped when no model is installed. For the same models it also checks the validity mask: that
 a fully white mask changes nothing and that a mask with the found detections blacked out rejects all of them. The mask
 binarisation and the box scoring are covered by `test_mask_filter`, which needs no model.
+
+`test_detection_rescaler` needs no model either - it hands the rescaler detections in a small resolution and checks
+they come out in the full-scale one, with their 3D poses left as they were.

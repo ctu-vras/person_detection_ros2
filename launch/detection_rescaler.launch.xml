@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+SPDX-License-Identifier: MIT
+SPDX-FileCopyrightText: Czech Technical University in Prague
+-->
+<launch>
+  <arg name="ns" default="" description="node namespace" />
+
+  <arg name="image" default="/odin1/image" description="the full-scale camera image the detections are scaled to" />
+  <arg name="detections" default="detections"
+       description="topic with the detections found on the downscaled image (vision_msgs/BoundingBox2DArray)" />
+  <arg name="detections_3d" default="detections_3d"
+       description="topic with the detections with 3D poses found on the downscaled image" />
+  <arg name="scaled_detections" default="~/scaled_detections" />
+  <arg name="scaled_detections_3d" default="~/scaled_detections_3d" />
+  <arg name="image_transport" default="compressed" />
+
+  <!-- The same parameters as the image_proc::Resize node that produced the downscaled images has. -->
+  <arg name="use_scale" default="True" description="scale the images (and hence the detections) by a factor" />
+  <arg name="scale_width" default="0.5" description="the factor the full-scale image width is multiplied by" />
+  <arg name="scale_height" default="0.5" description="the factor the full-scale image height is multiplied by" />
+  <arg name="width" default="-1" description="the width of the downscaled images, used when use_scale is false" />
+  <arg name="height" default="-1" description="the height of the downscaled images, used when use_scale is false" />
+
+  <push-ros-namespace namespace="$(var ns)" />
+
+  <node name="detection_rescaler" pkg="person_detection" exec="detection_rescaler">
+    <param name="use_scale" value="$(var use_scale)" />
+    <param name="scale_width" value="$(var scale_width)" />
+    <param name="scale_height" value="$(var scale_height)" />
+    <param name="width" value="$(var width)" />
+    <param name="height" value="$(var height)" />
+    <param name="image_transport" value="$(var image_transport)" />
+
+    <remap from="image" to="$(var image)" />
+    <remap from="detections" to="$(var detections)" />
+    <remap from="detections_3d" to="$(var detections_3d)" />
+
+    <remap from="~/scaled_detections" to="$(var scaled_detections)" />
+    <remap from="~/scaled_detections_3d" to="$(var scaled_detections_3d)" />
+  </node>
+</launch>

@@ -54,7 +54,25 @@ rclcpp_components_register_node(
   ${PROJECT_NAME} PLUGIN "${PROJECT_NAME}::PersonDetection" EXECUTABLE person_detector
 )
 
-install(TARGETS ${PROJECT_NAME}
+add_library(detection_rescaler_comp SHARED
+  src/detection_rescaler.cpp
+)
+target_include_directories(detection_rescaler_comp PRIVATE include)
+target_link_libraries(detection_rescaler_comp
+  PRIVATE
+    cras_cpp_common::cras_defaults
+    cras_cpp_common::cras_image_transport
+    image_transport::image_transport
+    rclcpp::rclcpp
+    rclcpp_components::component
+    ${sensor_msgs_TARGETS}
+    ${vision_msgs_TARGETS}
+)
+rclcpp_components_register_node(
+  detection_rescaler_comp PLUGIN "${PROJECT_NAME}::DetectionRescaler" EXECUTABLE detection_rescaler
+)
+
+install(TARGETS ${PROJECT_NAME} detection_rescaler_comp
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
@@ -108,6 +126,22 @@ if(BUILD_TESTING)
   target_include_directories(test_mask_filter PRIVATE include ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(test_mask_filter
     ${PROJECT_NAME}
+    ${OpenCV_LIBRARIES}
+  )
+
+  # Rescaling the detections does not need a model either, it only needs somebody to talk to.
+  ament_add_gtest(test_detection_rescaler test/test_detection_rescaler.cpp TIMEOUT 300)
+  target_include_directories(test_detection_rescaler PRIVATE include ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(test_detection_rescaler
+    cras_cpp_common::cras_defaults
+    cras_cpp_common::cras_image_transport
+    cv_bridge::cv_bridge
+    detection_rescaler_comp
+    image_transport::image_transport
+    rclcpp::rclcpp
+    ${sensor_msgs_TARGETS}
+    ${std_msgs_TARGETS}
+    ${vision_msgs_TARGETS}
     ${OpenCV_LIBRARIES}
   )
 endif()
